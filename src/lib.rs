@@ -1,3 +1,5 @@
+pub mod simulator;
+
 pub enum Message {
     Hello,
 }
