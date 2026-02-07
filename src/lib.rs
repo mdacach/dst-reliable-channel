@@ -5,15 +5,13 @@ pub enum Message {
 }
 
 pub trait StateMachine {
-    fn on_message(&mut self, msg: &Message);
+    fn on_message(&mut self, msg: &Message) -> anyhow::Result<Vec<(String, Message)>>;
 }
 
 pub struct Echo;
 
 impl StateMachine for Echo {
-    fn on_message(&mut self, msg: &Message) {
-        match msg {
-            Message::Hello => {}
-        }
+    fn on_message(&mut self, _msg: &Message) -> anyhow::Result<Vec<(String, Message)>> {
+        Ok(vec![])
     }
 }
