@@ -1,7 +1,7 @@
 mod common;
 
 use common::{channel, send};
-use reliable_channel::simulator::{Event, Simulator};
+use reliable_channel::simulator::Simulator;
 use reliable_channel::{Message, StateMachine};
 
 #[test]
@@ -28,11 +28,8 @@ fn multiple_payloads_in_order() {
 
 #[test]
 fn missing_target_skips_without_panic() {
-    let mut sim = Simulator::new();
-    sim.enqueue(Event::SendMessage {
-        to: "nonexistent".into(),
-        msg: Message::SendRequest { payload: vec![1] },
-    });
+    let mut sim = Simulator::no_faults();
+    sim.enqueue_external("nonexistent", Message::SendRequest { payload: vec![1] });
 
     assert!(sim.step());
     assert!(!sim.step());
@@ -51,10 +48,7 @@ fn error_continues_processing() {
     let (received, mut sim) = channel();
     sim.register("failing", Box::new(Failing));
 
-    sim.enqueue(Event::SendMessage {
-        to: "failing".into(),
-        msg: Message::SendRequest { payload: vec![99] },
-    });
+    sim.enqueue_external("failing", Message::SendRequest { payload: vec![99] });
     send(&mut sim, vec![42]);
 
     sim.run();
@@ -65,6 +59,6 @@ fn error_continues_processing() {
 
 #[test]
 fn empty_queue_returns_false() {
-    let mut sim = Simulator::new();
+    let mut sim = Simulator::no_faults();
     assert!(!sim.step());
 }

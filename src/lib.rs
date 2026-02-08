@@ -6,8 +6,9 @@ use std::rc::Rc;
 /// A `Message` is the way of interacting with state machines, specifically
 /// through [`StateMachine::on_message()`] that processes messages and
 /// optionally produces new ones..
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Message {
-    /// Simulator → Sender: request to send this payload to the receiver.
+    /// Simulator → Sender: trigger for the [`Sender`] to send this payload to [`Receiver`].
     ///
     /// In production, this request could have come from an user API call.
     SendRequest { payload: Vec<u8> },

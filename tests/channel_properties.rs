@@ -1,17 +1,27 @@
 mod common;
 
-use common::{channel, send};
+use common::{channel_with_faults, send};
 use proptest::prelude::*;
 use proptest::property_test;
+use reliable_channel::simulator::FaultConfig;
+use std::collections::HashSet;
 
-/// All payloads arrive at the receiver in the exact order they were sent,
-/// with no missing, extra, or corrupted entries.
+/// Under faults, exact ordered delivery will not hold: messages can be
+/// dropped, duplicated, or reordered.
+#[ignore = "expected failure: drops, duplicates, and reordering break exact ordered delivery"]
 #[property_test]
 fn complete_ordered_delivery(
     #[strategy = prop::collection::vec(prop::collection::vec(any::<u8>(), 0..100), 0..50)]
     payloads: Vec<Vec<u8>>,
+    #[strategy = any::<u64>()] seed: u64,
 ) -> Result<(), TestCaseError> {
-    let (received, mut sim) = channel();
+    let config = FaultConfig {
+        seed,
+        drop_probability: 0.1,
+        duplicate_probability: 0.1,
+        delay_message_delivery: true,
+    };
+    let (received, mut sim) = channel_with_faults(config);
 
     for payload in &payloads {
         send(&mut sim, payload.clone());
@@ -24,16 +34,22 @@ fn complete_ordered_delivery(
     Ok(())
 }
 
-/// At every intermediate step of the simulation, the payloads received
-/// so far are a prefix of the payloads that were sent. This is a stronger
-/// invariant than just checking the final state — it ensures ordering holds
-/// at every point during execution.
+/// Under faults, the prefix invariant will not hold: reordering means
+/// received payloads at any step are not necessarily a prefix of sent.
+#[ignore = "expected failure: reordering breaks prefix invariant"]
 #[property_test]
 fn step_by_step_prefix_invariant(
     #[strategy = prop::collection::vec(prop::collection::vec(any::<u8>(), 0..100), 1..30)]
     payloads: Vec<Vec<u8>>,
+    #[strategy = any::<u64>()] seed: u64,
 ) -> Result<(), TestCaseError> {
-    let (received, mut sim) = channel();
+    let config = FaultConfig {
+        seed,
+        drop_probability: 0.1,
+        duplicate_probability: 0.1,
+        delay_message_delivery: true,
+    };
+    let (received, mut sim) = channel_with_faults(config);
 
     for payload in &payloads {
         send(&mut sim, payload.clone());
@@ -61,14 +77,24 @@ fn step_by_step_prefix_invariant(
     Ok(())
 }
 
-/// Each received payload is byte-for-byte identical to the corresponding
-/// sent payload.
+/// Under faults, every received payload must be byte-identical to some sent
+/// payload. The simulator should never corrupt data — only drop, duplicate,
+/// or reorder it.
+// TODO: Eventually we will be adding "bitflip" fault injection, and then data
+// _will_ be corrupted — until we add checksums.
 #[property_test]
 fn payload_integrity(
     #[strategy = prop::collection::vec(prop::collection::vec(any::<u8>(), 1..100), 1..50)]
     payloads: Vec<Vec<u8>>,
+    #[strategy = any::<u64>()] seed: u64,
 ) -> Result<(), TestCaseError> {
-    let (received, mut sim) = channel();
+    let config = FaultConfig {
+        seed,
+        drop_probability: 0.1,
+        duplicate_probability: 0.1,
+        delay_message_delivery: true,
+    };
+    let (received, mut sim) = channel_with_faults(config);
 
     for payload in &payloads {
         send(&mut sim, payload.clone());
@@ -76,14 +102,15 @@ fn payload_integrity(
 
     sim.run();
 
+    let sent_set: HashSet<&[u8]> = payloads.iter().map(|p| p.as_slice()).collect();
     let received = received.borrow();
-    prop_assert_eq!(
-        received.len(),
-        payloads.len(),
-        "payload count mismatch"
-    );
-    for (i, (got, expected)) in received.payloads().iter().zip(&payloads).enumerate() {
-        prop_assert_eq!(got, expected, "payload mismatch at index {}", i);
+    for (i, got) in received.payloads().iter().enumerate() {
+        prop_assert!(
+            sent_set.contains(got.as_slice()),
+            "received payload at index {} ({:?}) was never sent",
+            i,
+            got
+        );
     }
     Ok(())
 }
