@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use crate::{Message, Receiver, ReceivedData, Sender, StateMachine};
 use std::cell::RefCell;
