@@ -14,9 +14,28 @@ fn channel_with_faults(config: FaultConfig) -> (Rc<RefCell<ReceivedData>>, Simul
     (received_data, sim)
 }
 
+fn enqueue_sends(sim: &mut Simulator, payloads: &[Vec<u8>]) {
+    for (i, payload) in payloads.iter().enumerate() {
+        sim.enqueue_external(
+            ExternalEvent::Deliver {
+                to: "sender".into(),
+                msg: Message::SendRequest {
+                    payload: payload.clone(),
+                },
+            },
+            i as u64,
+        );
+    }
+}
+
 fn enqueue_sender_ticks(sim: &mut Simulator, start: u64, count: u64) {
     for t in start..(start + count) {
-        sim.enqueue_external(ExternalEvent::Tick { to: "sender".into() }, t);
+        sim.enqueue_external(
+            ExternalEvent::Tick {
+                to: "sender".into(),
+            },
+            t,
+        );
     }
 }
 
@@ -24,6 +43,7 @@ fn enqueue_sender_ticks(sim: &mut Simulator, start: u64, count: u64) {
 /// delivery should hold even under faults.
 #[property_test]
 fn complete_ordered_delivery(
+    // TODO: Property tests should be generating sequence of external events instead of bare payloads.
     #[strategy = prop::collection::vec(prop::collection::vec(any::<u8>(), 0..100), 0..50)]
     payloads: Vec<Vec<u8>>,
     #[strategy = any::<u64>()] seed: u64,
@@ -35,26 +55,10 @@ fn complete_ordered_delivery(
         delay_message_delivery: true,
     };
     let (received, mut sim) = channel_with_faults(config);
+    // TODO: We need to test with messages being enqueued at the same time, too.
+    enqueue_sends(&mut sim, &payloads);
 
-    // Space SendRequests far enough apart for stop-and-wait to work.
-    // With drop_probability=0.1, each retransmission cycle (timeout + 2*jitter)
-    // takes up to 40 time units. Spacing=300 allows ~14 cycles, making the
-    // probability of all failing ~0.19^14 ≈ 8e-11.
-    let spacing: u64 = 300;
-    for (i, payload) in payloads.iter().enumerate() {
-        sim.enqueue_external(
-            ExternalEvent::Deliver {
-                to: "sender".into(),
-                msg: Message::SendRequest {
-                    payload: payload.clone(),
-                },
-            },
-            i as u64 * spacing,
-        );
-    }
-
-    // Enqueue ticks to drive retransmissions across the full simulation window.
-    let tick_end = payloads.len() as u64 * spacing + 2000;
+    let tick_end = payloads.len() as u64 * 60 + 500;
     enqueue_sender_ticks(&mut sim, 0, tick_end);
 
     sim.run();
@@ -79,21 +83,9 @@ fn step_by_step_prefix_invariant(
         delay_message_delivery: true,
     };
     let (received, mut sim) = channel_with_faults(config);
+    enqueue_sends(&mut sim, &payloads);
 
-    let spacing: u64 = 300;
-    for (i, payload) in payloads.iter().enumerate() {
-        sim.enqueue_external(
-            ExternalEvent::Deliver {
-                to: "sender".into(),
-                msg: Message::SendRequest {
-                    payload: payload.clone(),
-                },
-            },
-            i as u64 * spacing,
-        );
-    }
-
-    let tick_end = payloads.len() as u64 * spacing + 2000;
+    let tick_end = payloads.len() as u64 * 60 + 500;
     enqueue_sender_ticks(&mut sim, 0, tick_end);
 
     while sim.step() {
@@ -137,8 +129,7 @@ fn payload_integrity(
     };
     let (received, mut sim) = channel_with_faults(config);
 
-    let spacing: u64 = 300;
-    for (i, payload) in payloads.iter().enumerate() {
+    for payload in &payloads {
         sim.enqueue_external(
             ExternalEvent::Deliver {
                 to: "sender".into(),
@@ -146,11 +137,11 @@ fn payload_integrity(
                     payload: payload.clone(),
                 },
             },
-            i as u64 * spacing,
+            0,
         );
     }
 
-    let tick_end = payloads.len() as u64 * spacing + 2000;
+    let tick_end = payloads.len() as u64 * 60 + 500;
     enqueue_sender_ticks(&mut sim, 0, tick_end);
 
     sim.run();

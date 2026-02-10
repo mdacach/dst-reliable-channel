@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use crate::{Message, StateMachine};
 
 /// Retransmission timeout in logical time units. If [`Sender`] has not received
@@ -6,7 +8,7 @@ use crate::{Message, StateMachine};
 const RETRANSMIT_TIMEOUT: u64 = 20;
 
 enum State {
-    Ready,
+    Idle,
     WaitingAck {
         /// The id we expect to receive an [`Message::Ack`] for.
         id: u64,
@@ -20,12 +22,13 @@ enum State {
 }
 
 /// Sends data to the [`Receiver`](crate::Receiver) using a stop-and-wait
-/// protocol.
+/// protocol with an unbounded send buffer.
 ///
-/// On receiving a [`Message::SendRequest`], assigns a sequential id and
-/// forwards the payload as [`Message::Data`] to the receiver. Only one
-/// message may be in-flight at a time; subsequent [`Message::SendRequest`]s
-/// while waiting for an ACK are rejected with an error.
+/// On receiving a [`Message::SendRequest`], if the sender is idle, it assigns
+/// a sequential id and forwards the payload as [`Message::Data`] to the
+/// receiver. If a message is already in-flight, the payload is buffered. When
+/// an ACK arrives for the in-flight message, the next buffered payload (if any)
+/// is assigned an id and sent immediately.
 ///
 /// On [`tick`](StateMachine::tick), retransmits the in-flight message if
 /// [`RETRANSMIT_TIMEOUT`] logical time units have elapsed since the last send.
@@ -33,29 +36,24 @@ pub struct Sender {
     receiver_name: String,
     state: State,
     next_message_id: u64,
+    message_buffer: VecDeque<Vec<u8>>,
 }
 
 impl Sender {
     pub fn new(receiver_name: impl Into<String>) -> Self {
         Self {
             receiver_name: receiver_name.into(),
-            state: State::Ready,
+            state: State::Idle,
             next_message_id: 0,
+            message_buffer: VecDeque::new(),
         }
     }
 }
 
 impl StateMachine for Sender {
-    fn on_message(
-        &mut self,
-        msg: Message,
-        at_time: u64,
-    ) -> anyhow::Result<Vec<(String, Message)>> {
-        match (&self.state, &msg) {
-            (State::Ready, Message::SendRequest { .. }) => {
-                let Message::SendRequest { payload } = msg else {
-                    unreachable!()
-                };
+    fn on_message(&mut self, msg: Message, at_time: u64) -> anyhow::Result<Vec<(String, Message)>> {
+        match (&self.state, msg) {
+            (State::Idle, Message::SendRequest { payload }) => {
                 let id = self.next_message_id;
                 self.next_message_id += 1;
                 let outgoing_payload = payload.clone();
@@ -72,23 +70,35 @@ impl StateMachine for Sender {
                     },
                 )])
             }
-            (State::Ready, Message::Ack { id }) => {
-                anyhow::bail!(
-                    "unexpected ack: received id={id}, but no message is in flight"
-                )
+            (State::Idle, Message::Ack { id }) => {
+                anyhow::bail!("unexpected ack: received id={id}, but no message is in flight")
             }
-            (State::WaitingAck { id: in_flight, .. }, Message::SendRequest { .. }) => {
-                anyhow::bail!(
-                    "sender busy: in-flight message id={in_flight}"
-                )
-            }
-            (State::WaitingAck { id: in_flight, .. }, Message::Ack { id })
-                if id == in_flight =>
-            {
-                // MAYBE: We could measure the round-trip time for this message
-                // and do some interesting measurements. Out of scope, though.
-                self.state = State::Ready;
+            (State::WaitingAck { .. }, Message::SendRequest { payload }) => {
+                self.message_buffer.push_back(payload);
                 Ok(vec![])
+            }
+            (State::WaitingAck { id: in_flight, .. }, Message::Ack { id }) if id == *in_flight => {
+                // After receiving the expected ACK, we're free to send the next message in our buffer.
+                if let Some(payload) = self.message_buffer.pop_front() {
+                    let id = self.next_message_id;
+                    self.next_message_id += 1;
+                    let outgoing_payload = payload.clone();
+                    self.state = State::WaitingAck {
+                        id,
+                        payload,
+                        last_sent_at: at_time,
+                    };
+                    Ok(vec![(
+                        self.receiver_name.clone(),
+                        Message::Data {
+                            id,
+                            payload: outgoing_payload,
+                        },
+                    )])
+                } else {
+                    self.state = State::Idle;
+                    Ok(vec![])
+                }
             }
             _ => Ok(vec![]),
         }
@@ -132,14 +142,30 @@ mod tests {
     use crate::Message;
 
     #[test]
-    fn send_request_fails_if_waiting_ack() {
+    fn send_request_buffered_while_waiting_ack() {
         let mut sender = Sender::new("receiver");
+
         // First SendRequest succeeds — sender transitions to WaitingAck.
-        let result = sender.on_message(Message::SendRequest { payload: vec![1] }, 0);
-        assert!(result.is_ok());
-        // Second SendRequest is rejected because sender is still WaitingAck.
-        let result = sender.on_message(Message::SendRequest { payload: vec![2] }, 0);
-        assert!(result.is_err());
+        let outgoing = sender
+            .on_message(Message::SendRequest { payload: vec![1] }, 0)
+            .unwrap();
+        assert_eq!(outgoing.len(), 1);
+        assert!(matches!(&outgoing[0].1, Message::Data { id: 0, .. }));
+
+        // Second SendRequest is buffered (no outgoing messages).
+        let outgoing = sender
+            .on_message(Message::SendRequest { payload: vec![2] }, 0)
+            .unwrap();
+        assert!(outgoing.is_empty());
+
+        // ACK for first message triggers auto-send of the buffered message.
+        let outgoing = sender.on_message(Message::Ack { id: 0 }, 1).unwrap();
+        assert_eq!(outgoing.len(), 1);
+        assert!(matches!(&outgoing[0].1, Message::Data { id: 1, payload } if payload == &[2]));
+
+        // ACK for second message — nothing buffered, back to Ready.
+        let outgoing = sender.on_message(Message::Ack { id: 1 }, 2).unwrap();
+        assert!(outgoing.is_empty());
     }
 
     #[test]
