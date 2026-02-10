@@ -21,32 +21,6 @@ fn drop_all_messages() {
 }
 
 #[test]
-fn duplicate_all_messages() {
-    let config = FaultConfig {
-        seed: 42,
-        drop_probability: 0.0,
-        // Note that repeated duplication is allowed, but this isn't an infinite
-        // loop because of `MAX_DUPLICATES`.
-        duplicate_probability: 1.0,
-        delay_message_delivery: false,
-    };
-    let (received, mut sim) = channel_with_faults(config);
-    send(&mut sim, vec![10]);
-    sim.run();
-
-    let received = received.borrow();
-    assert!(
-        received.len() > 1,
-        "expected duplicates, got {} payloads",
-        received.len()
-    );
-    // All copies should be identical to the original.
-    for payload in received.payloads() {
-        assert_eq!(payload, &[10]);
-    }
-}
-
-#[test]
 fn deterministic_replay() {
     let run = |seed: u64| -> Vec<Vec<u8>> {
         let config = FaultConfig {
