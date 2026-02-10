@@ -44,7 +44,7 @@ pub struct FaultConfig {
 /// These events represent stimuli from outside the system under test (user
 /// requests, passage of time). Making their delivery unreliable would just
 /// make testing harder for no benefit.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(PartialEq, Eq)]
 pub enum ExternalEvent {
     /// Request the sender to transmit a payload. The simulator delivers
     /// this as a [`Message::SendRequest`] to the sender state machine.
@@ -58,9 +58,7 @@ pub enum ExternalEvent {
     TickAll,
 }
 
-/// Variant ordering affects [`TimestampedEvent`] tiebreaking: at equal
-/// timestamps, `External` events are processed before `Internal` events.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(PartialEq, Eq)]
 pub enum Event {
     External(ExternalEvent),
     Internal(InternalEvent),
@@ -71,7 +69,7 @@ pub enum Event {
 /// These are messages between state machines (e.g., [`Sender`]-originated
 /// [`Message::Data`]). Because we're simulating communication through the
 /// network, these events are subject to drops, duplicates, and reordering.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(PartialEq, Eq)]
 pub enum InternalEvent {
     /// Deliver a message to a specific state machine.
     Deliver { to: String, msg: Message },
@@ -81,14 +79,21 @@ pub enum InternalEvent {
 ///
 /// A logical timestamp lets us simulate time itself — for instance, to simulate
 /// message delivery delay (and reordering).
+///
+/// Events with equal timestamps are processed in insertion order (FIFO),
+/// determined by the auto-incrementing `seq` field assigned by [`EventQueue`].
 struct TimestampedEvent {
     timestamp: u64,
+    /// Insertion sequence number. Monotonically increasing across all events
+    /// in a given [`EventQueue`]. Used as a tiebreaker when timestamps are
+    /// equal, giving FIFO ordering.
+    sequence_number: u64,
     event: Event,
 }
 
 impl PartialEq for TimestampedEvent {
     fn eq(&self, other: &Self) -> bool {
-        self.timestamp == other.timestamp && self.event == other.event
+        self.sequence_number == other.sequence_number
     }
 }
 
@@ -102,32 +107,42 @@ impl PartialOrd for TimestampedEvent {
 
 impl Ord for TimestampedEvent {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        // Equal timestamps are untied by Event's Ord (External before Internal,
-        // deterministic within each).
+        // Events are sorted first by lower timestamp, then by lower sequence number.
+        // `reverse()` is used since `BinaryHeap` is a max-heap by default.
         self.timestamp
             .cmp(&other.timestamp)
-            .reverse()
-            .then(self.event.cmp(&other.event))
+            .then(self.sequence_number.cmp(&other.sequence_number)).reverse()
     }
 }
 
-/// A min-heap of [`TimestampedEvent`]s.
+/// A stable min-heap of [`TimestampedEvent`]s.
 ///
 /// Events with the lowest timestamp are processed first. Events with equal
-/// timestamps are ordered by [`Event`]'s `Ord` implementation.
-struct EventQueue(BinaryHeap<TimestampedEvent>);
+/// timestamps are processed in insertion order (FIFO).
+struct EventQueue {
+    queue: BinaryHeap<TimestampedEvent>,
+    next_sequence_number: u64,
+}
 
 impl EventQueue {
     fn new() -> Self {
-        Self(BinaryHeap::new())
+        Self {
+            queue: BinaryHeap::new(),
+            next_sequence_number: 0,
+        }
     }
 
     fn insert(&mut self, timestamp: u64, event: Event) {
-        self.0.push(TimestampedEvent { timestamp, event });
+        self.queue.push(TimestampedEvent {
+            timestamp,
+            sequence_number: self.next_sequence_number,
+            event,
+        });
+        self.next_sequence_number += 1;
     }
 
     fn next(&mut self) -> Option<(u64, Event)> {
-        self.0.pop().map(|te| (te.timestamp, te.event))
+        self.queue.pop().map(|te| (te.timestamp, te.event))
     }
 }
 
@@ -158,11 +173,8 @@ impl Default for Simulator {
 }
 
 impl Simulator {
-    /// Create a simulator with no fault injection. Messages are delivered in
-    /// FIFO order.
-    // TODO: Double-check if FIFO ordering works with no fault injections. This
-    // is probably outdated? It shall work depending on the timestamps you give
-    // stuff, it's not in the simulator's control?
+    /// Create a simulator with no fault injection. Events with equal timestamps
+    /// are processed in insertion order (FIFO).
     pub fn no_faults() -> Self {
         Self {
             state_machines: BTreeMap::new(),
