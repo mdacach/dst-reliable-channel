@@ -15,12 +15,12 @@ fn channel_with_faults(config: FaultConfig) -> (Rc<RefCell<ReceivedData>>, Simul
 }
 
 fn enqueue_sends(sim: &mut Simulator, payloads: &[Vec<u8>]) {
-    for (i, payload) in payloads.iter().enumerate() {
+    for payload in payloads {
         sim.enqueue_external(
             ExternalEvent::SendRequest {
                 payload: payload.clone(),
             },
-            i as u64,
+            0,
         );
     }
 }
@@ -53,7 +53,6 @@ fn complete_ordered_delivery(
         delay_message_delivery: true,
     };
     let (received, mut sim) = channel_with_faults(config);
-    // TODO: We need to test with messages being enqueued at the same time, too.
     enqueue_sends(&mut sim, &payloads);
 
     let tick_end = payloads.len() as u64 * 60 + 500;
