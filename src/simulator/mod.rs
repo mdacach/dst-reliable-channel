@@ -40,13 +40,11 @@ pub struct FaultConfig {
 /// These events represent stimuli from outside the system under test (user
 /// requests, passage of time). Making their delivery unreliable would just
 /// make testing harder for no benefit.
-///
-/// Variant ordering affects [`TimestampedEvent`] tiebreaking: at equal
-/// timestamps, `Deliver` is processed before `Tick` before `TickAll`.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub enum ExternalEvent {
-    /// Deliver a message to a specific state machine.
-    Deliver { to: String, msg: Message },
+    /// Request the sender to transmit a payload. The simulator delivers
+    /// this as a [`Message::SendRequest`] to the sender state machine.
+    SendRequest { payload: Vec<u8> },
     /// Advance time for a specific state machine without delivering a message.
     /// Used to trigger time-driven behavior such as retransmission when no
     /// messages are arriving ("dead air").
@@ -253,6 +251,28 @@ impl Simulator {
         }
     }
 
+    /// Deliver a message to a state machine by name. Performs an implicit
+    /// [`tick`](StateMachine::tick) before delivery to advance the machine's
+    /// time.
+    fn deliver(&mut self, to: &str, msg: Message, outgoing: &mut Vec<(String, Message)>) {
+        if let Some(machine) = self.state_machines.get_mut(to) {
+            match machine.tick(self.clock) {
+                Ok(out) => outgoing.extend(out),
+                Err(e) => {
+                    tracing::error!(target = %to, error = %e, "implicit tick failed");
+                }
+            }
+            match machine.on_message(msg, self.clock) {
+                Ok(out) => outgoing.extend(out),
+                Err(e) => {
+                    tracing::error!(target = %to, error = %e, "on_message failed");
+                }
+            }
+        } else {
+            tracing::warn!(target = %to, "no state machine with this name, skipping delivery");
+        }
+    }
+
     pub fn step(&mut self) -> bool {
         let Some((timestamp, event)) = self.event_queue.next() else {
             return false;
@@ -288,26 +308,15 @@ impl Simulator {
                     }
                 }
             }
-            Event::External(ExternalEvent::Deliver { to, msg })
-            | Event::Internal(InternalEvent::Deliver { to, msg }) => {
-                if let Some(machine) = self.state_machines.get_mut(&to) {
-                    // Implicit tick: advance state machine's time before
-                    // delivering the message.
-                    match machine.tick(self.clock) {
-                        Ok(outgoing) => all_outgoing.extend(outgoing),
-                        Err(e) => {
-                            tracing::error!(target = %to, error = %e, "implicit tick failed");
-                        }
-                    }
-                    match machine.on_message(msg, self.clock) {
-                        Ok(outgoing) => all_outgoing.extend(outgoing),
-                        Err(e) => {
-                            tracing::error!(target = %to, error = %e, "on_message failed");
-                        }
-                    }
-                } else {
-                    tracing::warn!(target = %to, "no state machine with this name, skipping event");
-                }
+            Event::External(ExternalEvent::SendRequest { payload }) => {
+                self.deliver(
+                    "sender",
+                    Message::SendRequest { payload },
+                    &mut all_outgoing,
+                );
+            }
+            Event::Internal(InternalEvent::Deliver { to, msg }) => {
+                self.deliver(&to, msg, &mut all_outgoing);
             }
         }
 

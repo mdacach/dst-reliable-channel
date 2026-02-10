@@ -1,7 +1,7 @@
 use proptest::prelude::*;
 use proptest::property_test;
 use reliable_channel::simulator::{ExternalEvent, FaultConfig, Simulator};
-use reliable_channel::{Message, ReceivedData, Receiver, Sender};
+use reliable_channel::{ReceivedData, Receiver, Sender};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -17,11 +17,8 @@ fn channel_with_faults(config: FaultConfig) -> (Rc<RefCell<ReceivedData>>, Simul
 fn enqueue_sends(sim: &mut Simulator, payloads: &[Vec<u8>]) {
     for (i, payload) in payloads.iter().enumerate() {
         sim.enqueue_external(
-            ExternalEvent::Deliver {
-                to: "sender".into(),
-                msg: Message::SendRequest {
-                    payload: payload.clone(),
-                },
+            ExternalEvent::SendRequest {
+                payload: payload.clone(),
             },
             i as u64,
         );
@@ -131,11 +128,8 @@ fn payload_integrity(
 
     for payload in &payloads {
         sim.enqueue_external(
-            ExternalEvent::Deliver {
-                to: "sender".into(),
-                msg: Message::SendRequest {
-                    payload: payload.clone(),
-                },
+            ExternalEvent::SendRequest {
+                payload: payload.clone(),
             },
             0,
         );

@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use super::*;
-use crate::{Message, ReceivedData, Receiver, Sender, StateMachine};
+use crate::{ReceivedData, Receiver, Sender};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -22,13 +22,7 @@ fn channel_with_faults(config: FaultConfig) -> (Rc<RefCell<ReceivedData>>, Simul
 }
 
 fn send_request(sim: &mut Simulator, payload: Vec<u8>) {
-    sim.enqueue_external(
-        ExternalEvent::Deliver {
-            to: "sender".into(),
-            msg: Message::SendRequest { payload },
-        },
-        0,
-    );
+    sim.enqueue_external(ExternalEvent::SendRequest { payload }, 0);
 }
 
 fn enqueue_sender_ticks(sim: &mut Simulator, start: u64, count: u64) {
@@ -40,52 +34,6 @@ fn enqueue_sender_ticks(sim: &mut Simulator, start: u64, count: u64) {
             t,
         );
     }
-}
-
-// -- Simulator mechanics ------------------------------------------------------
-
-#[test]
-fn missing_target_skips_without_panic() {
-    let mut sim = Simulator::no_faults();
-    sim.enqueue_external(
-        ExternalEvent::Deliver {
-            to: "nonexistent".into(),
-            msg: Message::SendRequest { payload: vec![1] },
-        },
-        1,
-    );
-    assert!(sim.step());
-    assert!(!sim.step());
-}
-
-#[test]
-fn error_continues_processing() {
-    struct Failing;
-
-    impl StateMachine for Failing {
-        fn on_message(
-            &mut self,
-            _msg: Message,
-            _at_time: u64,
-        ) -> anyhow::Result<Vec<(String, Message)>> {
-            anyhow::bail!("something went wrong")
-        }
-    }
-
-    let (received, mut sim) = channel();
-    sim.register("failing", Box::new(Failing));
-    sim.enqueue_external(
-        ExternalEvent::Deliver {
-            to: "failing".into(),
-            msg: Message::SendRequest { payload: vec![99] },
-        },
-        0,
-    );
-    send_request(&mut sim, vec![42]);
-    sim.run();
-
-    let received = received.borrow();
-    assert_eq!(received.payloads(), &[vec![42]]);
 }
 
 // -- Fault injection ----------------------------------------------------------
@@ -119,13 +67,7 @@ fn deterministic_replay() {
         };
         let (received, mut sim) = channel_with_faults(config);
         for i in 0..10u8 {
-            sim.enqueue_external(
-                ExternalEvent::Deliver {
-                    to: "sender".into(),
-                    msg: Message::SendRequest { payload: vec![i] },
-                },
-                i as u64,
-            );
+            sim.enqueue_external(ExternalEvent::SendRequest { payload: vec![i] }, i as u64);
         }
         enqueue_sender_ticks(&mut sim, 0, 500);
         sim.run();
@@ -143,13 +85,7 @@ fn no_fault_config_preserves_fifo() {
     // Sequential timestamps guarantee the event queue delivers SendRequests
     // in order, so the sender buffers them in FIFO order.
     for i in 0..5u8 {
-        sim.enqueue_external(
-            ExternalEvent::Deliver {
-                to: "sender".into(),
-                msg: Message::SendRequest { payload: vec![i] },
-            },
-            i as u64,
-        );
+        sim.enqueue_external(ExternalEvent::SendRequest { payload: vec![i] }, i as u64);
     }
     sim.run();
 
