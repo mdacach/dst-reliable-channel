@@ -1,14 +1,27 @@
-mod common;
-
-use common::{channel_with_faults, send};
 use proptest::prelude::*;
 use proptest::property_test;
-use reliable_channel::simulator::FaultConfig;
+use reliable_channel::simulator::{ExternalEvent, FaultConfig, Simulator};
+use reliable_channel::{Message, ReceivedData, Receiver, Sender};
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::rc::Rc;
 
-/// Under faults, exact ordered delivery will not hold: messages can be
-/// dropped, duplicated, or reordered.
-#[ignore = "expected failure: drops, duplicates, and reordering break exact ordered delivery"]
+fn channel_with_faults(config: FaultConfig) -> (Rc<RefCell<ReceivedData>>, Simulator) {
+    let (received_data, receiver_machine) = Receiver::new("sender");
+    let mut sim = Simulator::with_faults(config);
+    sim.register("sender", Box::new(Sender::new("receiver")));
+    sim.register("receiver", Box::new(receiver_machine));
+    (received_data, sim)
+}
+
+fn enqueue_sender_ticks(sim: &mut Simulator, start: u64, count: u64) {
+    for t in start..(start + count) {
+        sim.enqueue_external(ExternalEvent::Tick { to: "sender".into() }, t);
+    }
+}
+
+/// With the reliable protocol (ACKs, retransmission, dedup), exact ordered
+/// delivery should hold even under faults.
 #[property_test]
 fn complete_ordered_delivery(
     #[strategy = prop::collection::vec(prop::collection::vec(any::<u8>(), 0..100), 0..50)]
@@ -23,9 +36,26 @@ fn complete_ordered_delivery(
     };
     let (received, mut sim) = channel_with_faults(config);
 
-    for payload in &payloads {
-        send(&mut sim, payload.clone());
+    // Space SendRequests far enough apart for stop-and-wait to work.
+    // With drop_probability=0.1, each retransmission cycle (timeout + 2*jitter)
+    // takes up to 40 time units. Spacing=300 allows ~14 cycles, making the
+    // probability of all failing ~0.19^14 ≈ 8e-11.
+    let spacing: u64 = 300;
+    for (i, payload) in payloads.iter().enumerate() {
+        sim.enqueue_external(
+            ExternalEvent::Deliver {
+                to: "sender".into(),
+                msg: Message::SendRequest {
+                    payload: payload.clone(),
+                },
+            },
+            i as u64 * spacing,
+        );
     }
+
+    // Enqueue ticks to drive retransmissions across the full simulation window.
+    let tick_end = payloads.len() as u64 * spacing + 2000;
+    enqueue_sender_ticks(&mut sim, 0, tick_end);
 
     sim.run();
 
@@ -34,9 +64,8 @@ fn complete_ordered_delivery(
     Ok(())
 }
 
-/// Under faults, the prefix invariant will not hold: reordering means
-/// received payloads at any step are not necessarily a prefix of sent.
-#[ignore = "expected failure: reordering breaks prefix invariant"]
+/// At any point during the simulation, received payloads should be a prefix
+/// of sent payloads — the reliable protocol delivers in order.
 #[property_test]
 fn step_by_step_prefix_invariant(
     #[strategy = prop::collection::vec(prop::collection::vec(any::<u8>(), 0..100), 1..30)]
@@ -51,9 +80,21 @@ fn step_by_step_prefix_invariant(
     };
     let (received, mut sim) = channel_with_faults(config);
 
-    for payload in &payloads {
-        send(&mut sim, payload.clone());
+    let spacing: u64 = 300;
+    for (i, payload) in payloads.iter().enumerate() {
+        sim.enqueue_external(
+            ExternalEvent::Deliver {
+                to: "sender".into(),
+                msg: Message::SendRequest {
+                    payload: payload.clone(),
+                },
+            },
+            i as u64 * spacing,
+        );
     }
+
+    let tick_end = payloads.len() as u64 * spacing + 2000;
+    enqueue_sender_ticks(&mut sim, 0, tick_end);
 
     while sim.step() {
         let received = received.borrow();
@@ -96,9 +137,21 @@ fn payload_integrity(
     };
     let (received, mut sim) = channel_with_faults(config);
 
-    for payload in &payloads {
-        send(&mut sim, payload.clone());
+    let spacing: u64 = 300;
+    for (i, payload) in payloads.iter().enumerate() {
+        sim.enqueue_external(
+            ExternalEvent::Deliver {
+                to: "sender".into(),
+                msg: Message::SendRequest {
+                    payload: payload.clone(),
+                },
+            },
+            i as u64 * spacing,
+        );
     }
+
+    let tick_end = payloads.len() as u64 * spacing + 2000;
+    enqueue_sender_ticks(&mut sim, 0, tick_end);
 
     sim.run();
 
