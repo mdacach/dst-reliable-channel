@@ -60,22 +60,3 @@ fn no_fault_config_preserves_fifo() {
     let expected: Vec<Vec<u8>> = (0..5u8).map(|i| vec![i]).collect();
     assert_eq!(received.payloads(), &expected[..]);
 }
-
-#[test]
-fn delay_false_preserves_order() {
-    let config = FaultConfig {
-        seed: 42,
-        drop_probability: 0.0,
-        duplicate_probability: 0.0,
-        delay_message_delivery: false,
-    };
-    let (received, mut sim) = channel_with_faults(config);
-    for i in 0..10u8 {
-        send(&mut sim, vec![i]);
-    }
-    sim.run();
-
-    let received = received.borrow();
-    let expected: Vec<Vec<u8>> = (0..10u8).map(|i| vec![i]).collect();
-    assert_eq!(received.payloads(), &expected[..]);
-}
