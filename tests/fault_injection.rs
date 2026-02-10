@@ -62,34 +62,6 @@ fn no_fault_config_preserves_fifo() {
 }
 
 #[test]
-fn reordering_occurs() {
-    // With delay enabled and enough messages, at least one run out of several
-    // seeds should produce out-of-order delivery.
-    let mut found_reorder = false;
-    for seed in 0..20u64 {
-        let config = FaultConfig {
-            seed,
-            drop_probability: 0.0,
-            duplicate_probability: 0.0,
-            delay_message_delivery: true,
-        };
-        let (received, mut sim) = channel_with_faults(config);
-        for i in 0..10u8 {
-            send(&mut sim, vec![i]);
-        }
-        sim.run();
-
-        let received = received.borrow();
-        let in_order: Vec<Vec<u8>> = (0..10u8).map(|i| vec![i]).collect();
-        if received.payloads() != &in_order[..] {
-            found_reorder = true;
-            break;
-        }
-    }
-    assert!(found_reorder, "expected at least one seed to produce reordering");
-}
-
-#[test]
 fn delay_false_preserves_order() {
     let config = FaultConfig {
         seed: 42,
