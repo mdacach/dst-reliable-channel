@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::{Message, StateMachine};
+use crate::{Message, StateMachine, xor_checksum};
 
 /// Log of payloads received by a [`Receiver`].
 ///
@@ -73,7 +73,12 @@ impl StateMachine for Receiver {
         _at_time: u64,
     ) -> anyhow::Result<Vec<(String, Message)>> {
         match msg {
-            Message::Data { id, payload } => {
+            Message::Data { id, payload, checksum } => {
+                if checksum != xor_checksum(&payload) {
+                    // Corrupted message — silently drop. The sender will
+                    // retransmit after its timeout expires.
+                    return Ok(vec![]);
+                }
                 if id == self.next_expected_id {
                     self.received.borrow_mut().insert(payload);
                     self.next_expected_id += 1;
@@ -101,24 +106,72 @@ mod tests {
     use super::*;
     use crate::Message;
 
+    fn data_msg(id: u64, payload: Vec<u8>) -> Message {
+        let checksum = xor_checksum(&payload);
+        Message::Data { id, payload, checksum }
+    }
+
     #[test]
     fn duplicate_data_deduplication() {
         let (received, mut receiver) = Receiver::new("sender");
 
         // First delivery of id=0.
         let outgoing = receiver
-            .on_message(Message::Data { id: 0, payload: vec![10] }, 0)
+            .on_message(data_msg(0, vec![10]), 0)
             .unwrap();
         assert_eq!(outgoing, vec![("sender".into(), Message::Ack { id: 0 })]);
 
         // Duplicate delivery of id=0 — re-ACKs but does not store.
         let outgoing = receiver
-            .on_message(Message::Data { id: 0, payload: vec![10] }, 1)
+            .on_message(data_msg(0, vec![10]), 1)
             .unwrap();
         assert_eq!(outgoing, vec![("sender".into(), Message::Ack { id: 0 })]);
 
         let received = received.borrow();
         assert_eq!(received.len(), 1);
         assert_eq!(received.payloads(), &[vec![10]]);
+    }
+
+    #[test]
+    fn corrupted_data_silently_dropped() {
+        let (received, mut receiver) = Receiver::new("sender");
+
+        let payload = vec![10, 20, 30];
+        let bad_checksum = xor_checksum(&payload) ^ 0xFF;
+        let outgoing = receiver
+            .on_message(
+                Message::Data { id: 0, payload, checksum: bad_checksum },
+                0,
+            )
+            .unwrap();
+
+        assert!(outgoing.is_empty());
+        assert!(received.borrow().is_empty());
+    }
+
+    #[test]
+    fn valid_data_accepted_after_corruption() {
+        let (received, mut receiver) = Receiver::new("sender");
+
+        // Corrupted message for id=0.
+        let payload = vec![42];
+        let outgoing = receiver
+            .on_message(
+                Message::Data {
+                    id: 0,
+                    payload: payload.clone(),
+                    checksum: xor_checksum(&payload) ^ 1,
+                },
+                0,
+            )
+            .unwrap();
+        assert!(outgoing.is_empty());
+
+        // Correct retransmission for id=0.
+        let outgoing = receiver
+            .on_message(data_msg(0, payload), 1)
+            .unwrap();
+        assert_eq!(outgoing, vec![("sender".into(), Message::Ack { id: 0 })]);
+        assert_eq!(received.borrow().payloads(), &[vec![42]]);
     }
 }

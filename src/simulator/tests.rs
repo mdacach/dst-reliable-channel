@@ -44,6 +44,7 @@ fn drop_all_messages() {
         seed: 42,
         drop_probability: 1.0,
         duplicate_probability: 0.0,
+        bitflip_probability: 0.0,
         delay_message_delivery: false,
     };
     let (received, mut sim) = channel_with_faults(config);
@@ -63,6 +64,7 @@ fn deterministic_replay() {
             seed,
             drop_probability: 0.3,
             duplicate_probability: 0.2,
+            bitflip_probability: 0.0,
             delay_message_delivery: true,
         };
         let (received, mut sim) = channel_with_faults(config);
@@ -104,6 +106,7 @@ fn ack_with_faults_retransmits() {
         seed: 42,
         drop_probability: 0.5,
         duplicate_probability: 0.0,
+        bitflip_probability: 0.0,
         delay_message_delivery: false,
     };
     let (received, mut sim) = channel_with_faults(config);
@@ -124,6 +127,7 @@ fn dead_air_recovery() {
         seed: 0,
         drop_probability: 0.9,
         duplicate_probability: 0.0,
+        bitflip_probability: 0.0,
         delay_message_delivery: true,
     };
     let (received, mut sim) = channel_with_faults(config);

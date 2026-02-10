@@ -21,12 +21,18 @@ pub enum Message {
     /// Sender → Receiver: data in transit, tagged with a sequence id.
     ///
     /// The sequence id is used in conjunction with [`Message::Ack`] for reliable
-    /// delivery.
-    // TODO: We can add a checksum and handle corrupted data too.
-    Data { id: u64, payload: Vec<u8> },
+    /// delivery. The [`checksum`](xor_checksum) allows the receiver to detect
+    /// payload corruption in transit.
+    Data { id: u64, payload: Vec<u8>, checksum: u8 },
     /// Receiver → Sender: acknowledgement that a message with the given id was
     /// received.
     Ack { id: u64 },
+}
+
+/// XOR-fold checksum: XOR all bytes of the payload into a single `u8`.
+#[must_use]
+pub fn xor_checksum(payload: &[u8]) -> u8 {
+    payload.iter().fold(0u8, |acc, &b| acc ^ b)
 }
 
 pub trait StateMachine {

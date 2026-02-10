@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use crate::{Message, StateMachine};
+use crate::{Message, StateMachine, xor_checksum};
 
 /// Retransmission timeout in logical time units. If [`Sender`] has not received
 /// an ACK within this many time units of its last send, it retransmits the
@@ -56,6 +56,7 @@ impl StateMachine for Sender {
             (State::Idle, Message::SendRequest { payload }) => {
                 let id = self.next_message_id;
                 self.next_message_id += 1;
+                let checksum = xor_checksum(&payload);
                 let outgoing_payload = payload.clone();
                 self.state = State::WaitingAck {
                     id,
@@ -67,6 +68,7 @@ impl StateMachine for Sender {
                     Message::Data {
                         id,
                         payload: outgoing_payload,
+                        checksum,
                     },
                 )])
             }
@@ -82,6 +84,7 @@ impl StateMachine for Sender {
                 if let Some(payload) = self.message_buffer.pop_front() {
                     let id = self.next_message_id;
                     self.next_message_id += 1;
+                    let checksum = xor_checksum(&payload);
                     let outgoing_payload = payload.clone();
                     self.state = State::WaitingAck {
                         id,
@@ -93,6 +96,7 @@ impl StateMachine for Sender {
                         Message::Data {
                             id,
                             payload: outgoing_payload,
+                            checksum,
                         },
                     )])
                 } else {
@@ -119,6 +123,7 @@ impl StateMachine for Sender {
                     self.receiver_name.clone(),
                     Message::Data {
                         id: *id,
+                        checksum: xor_checksum(payload),
                         payload: payload.clone(),
                     },
                 )];
@@ -161,7 +166,7 @@ mod tests {
         // ACK for first message triggers auto-send of the buffered message.
         let outgoing = sender.on_message(Message::Ack { id: 0 }, 1).unwrap();
         assert_eq!(outgoing.len(), 1);
-        assert!(matches!(&outgoing[0].1, Message::Data { id: 1, payload } if payload == &[2]));
+        assert!(matches!(&outgoing[0].1, Message::Data { id: 1, payload, .. } if payload == &[2]));
 
         // ACK for second message — nothing buffered, back to Ready.
         let outgoing = sender.on_message(Message::Ack { id: 1 }, 2).unwrap();

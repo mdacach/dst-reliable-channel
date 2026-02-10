@@ -28,11 +28,15 @@ pub struct FaultConfig {
     /// applied repeatedly (geometrically) up to [`MAX_DUPLICATES`] copies.
     /// Range: `0.0` (no duplicates) to `1.0` (always duplicate).
     pub duplicate_probability: f64,
+    /// Probability that a [`Message::Data`] payload is corrupted by flipping
+    /// one random bit. Applied independently to each copy (including
+    /// duplicates). Only affects `Data` messages — `Ack` has no payload.
+    /// Range: `0.0` (no corruption) to `1.0` (always corrupt).
+    pub bitflip_probability: f64,
     /// When `true`, internal messages are delivered with random jitter in
     /// `1..=JITTER_RANGE` time units after the current clock, which can cause
     /// reordering. When `false`, all copies are scheduled at `clock + 1`.
     pub delay_message_delivery: bool,
-    // TODO: Add "bitflip" faults when checksumming is a thing.
 }
 
 /// Externally-originated event. Not subject to network fault injection.
@@ -227,6 +231,7 @@ impl Simulator {
         }
 
         let delay = config.delay_message_delivery;
+        let bitflip = config.bitflip_probability;
         for _ in 0..copies {
             let timestamp = if delay {
                 // Jitter relative to current simulated time.
@@ -234,11 +239,24 @@ impl Simulator {
             } else {
                 self.clock + 1
             };
+            let mut copy = msg.clone();
+            if let Message::Data { ref mut payload, .. } = copy
+                && !payload.is_empty()
+                && deterministic_rng.random_bool(bitflip)
+            {
+                // We only simulate corruption of the payload of the message,
+                // but honestly it wouldn't change much if we were to simulate
+                // corruption of other fields, so let's just not do it.
+                let byte_idx = deterministic_rng.random_range(0..payload.len());
+                let bit_idx = deterministic_rng.random_range(0..8u8);
+                payload[byte_idx] ^= 1 << bit_idx;
+                tracing::debug!(target = %to, byte_idx, bit_idx, "payload corrupted by bitflip fault injection");
+            }
             self.event_queue.insert(
                 timestamp,
                 Event::Internal(InternalEvent::Deliver {
                     to: to.clone(),
-                    msg: msg.clone(),
+                    msg: copy,
                 }),
             );
         }

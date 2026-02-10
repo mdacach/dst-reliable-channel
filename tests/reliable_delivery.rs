@@ -49,6 +49,7 @@ fn complete_ordered_delivery(
         seed,
         drop_probability: 0.1,
         duplicate_probability: 0.1,
+        bitflip_probability: 0.1,
         delay_message_delivery: true,
     };
     let (received, mut sim) = channel_with_faults(config);
@@ -77,6 +78,7 @@ fn step_by_step_prefix_invariant(
         seed,
         drop_probability: 0.1,
         duplicate_probability: 0.1,
+        bitflip_probability: 0.1,
         delay_message_delivery: true,
     };
     let (received, mut sim) = channel_with_faults(config);
@@ -107,11 +109,9 @@ fn step_by_step_prefix_invariant(
     Ok(())
 }
 
-/// Under faults, every received payload must be byte-identical to some sent
-/// payload. The simulator should never corrupt data — only drop, duplicate,
-/// or reorder it.
-// TODO: Eventually we will be adding "bitflip" fault injection, and then data
-// _will_ be corrupted — until we add checksums.
+/// Under faults (including bitflip corruption), every received payload must be
+/// byte-identical to some sent payload. Checksums ensure the receiver only
+/// accepts uncorrupted data.
 #[property_test]
 fn payload_integrity(
     #[strategy = prop::collection::vec(prop::collection::vec(any::<u8>(), 1..100), 1..50)]
@@ -122,6 +122,7 @@ fn payload_integrity(
         seed,
         drop_probability: 0.1,
         duplicate_probability: 0.1,
+        bitflip_probability: 0.1,
         delay_message_delivery: true,
     };
     let (received, mut sim) = channel_with_faults(config);
