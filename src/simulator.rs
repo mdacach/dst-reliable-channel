@@ -179,8 +179,8 @@ impl Simulator {
     }
 
     /// Deliver a message to a state machine by name. Performs an implicit
-    /// [`tick`](StateMachine::tick) before delivery to advance the machine's
-    /// time.
+    /// [`tick`](StateMachine::tick) before delivery so that time-driven
+    /// behavior (e.g., retransmission) fires before the message is processed.
     fn deliver(&mut self, to: &str, msg: Message, outgoing: &mut Vec<(String, Message)>) {
         if let Some(machine) = self.state_machines.get_mut(to) {
             match machine.tick(self.clock) {

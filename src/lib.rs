@@ -35,6 +35,9 @@ pub fn xor_checksum(payload: &[u8]) -> u8 {
     payload.iter().fold(0u8, |acc, &b| acc ^ b)
 }
 
+/// Core abstraction for components in the simulation. Implementations react
+/// to messages and the passage of time, producing outgoing messages routed
+/// by the [`Simulator`](crate::simulator::Simulator).
 pub trait StateMachine {
     /// Process an incoming message. The simulator transfers ownership of the
     /// message, avoiding unnecessary clones in implementations that need to

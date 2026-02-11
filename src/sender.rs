@@ -103,6 +103,10 @@ impl StateMachine for Sender {
                     Ok(vec![])
                 }
             }
+            // Stale ACK (id doesn't match in-flight message). This can happen
+            // when a duplicate ACK arrives after we've already advanced to the
+            // next message. Silently ignored rather than treated as an error,
+            // since it's a normal consequence of duplicate/reordered delivery.
             _ => Ok(vec![]),
         }
     }
@@ -115,7 +119,7 @@ impl StateMachine for Sender {
                 last_sent_at,
             } if at_time.saturating_sub(*last_sent_at) >= self.retransmit_timeout => {
                 // If enough time has passed without receiving an ACK, chances
-                // are the message (or the ACK) has been droped by the
+                // are the message (or the ACK) has been dropped by the
                 // unreliable network. In this case, we retransmit the message
                 // and hope it finds home peacefully this time.
                 let outgoing = vec![(

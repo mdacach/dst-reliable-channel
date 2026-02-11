@@ -2,6 +2,8 @@ use std::collections::BinaryHeap;
 
 use crate::Message;
 
+/// Top-level event type distinguishing external stuff (user requests,
+/// passage of time) from inter-machine communication.
 #[derive(PartialEq, Eq)]
 pub enum Event {
     External(ExternalEvent),
