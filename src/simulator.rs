@@ -21,6 +21,7 @@ const MAX_DUPLICATES: u32 = 10;
 /// timestamp is sampled uniformly from `clock + 1..=clock + JITTER_RANGE`.
 pub const JITTER_RANGE: u64 = 10;
 
+#[derive(Debug, Clone)]
 pub struct FaultConfig {
     /// Seed for the deterministic RNG. Two runs with the same seed and the same
     /// sequence of events will produce identical results, making failures
