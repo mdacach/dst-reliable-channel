@@ -3,7 +3,6 @@ use proptest::property_test;
 use reliable_channel::simulator::{ExternalEvent, FaultConfig, Simulator};
 use reliable_channel::{ReceivedData, Receiver, Sender};
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::rc::Rc;
 
 type Payloads = Vec<Vec<u8>>;
@@ -36,7 +35,7 @@ fn fault_config_strategy() -> impl Strategy<Value = FaultConfig> {
         0.0..=0.9f64,
         0.0..=0.9f64,
         0.0..=0.9f64,
-        any::<bool>(),
+        0..=100u64,
     )
         .prop_map(
             |(
@@ -44,14 +43,14 @@ fn fault_config_strategy() -> impl Strategy<Value = FaultConfig> {
                 drop_probability,
                 duplicate_probability,
                 bitflip_probability,
-                delay_message_delivery,
+                jitter_range,
             )| {
                 FaultConfig {
                     seed,
                     drop_probability,
                     duplicate_probability,
                     bitflip_probability,
-                    delay_message_delivery,
+                    jitter_range,
                 }
             },
         )
@@ -113,7 +112,7 @@ fn materialize_actions(sim: &mut Simulator, actions: &[(GenerateEvent, u8)]) -> 
 /// The tail length adapts to the fault configuration: higher drop/bitflip
 /// probabilities need more retransmission attempts. For each message, we
 /// compute enough attempts so that P(at least one round-trip succeeds) >
-/// 1 - 1e-6, then multiply by the retransmission timeout (20 ticks).
+/// 1 - 1e-6, then multiply by the retransmission timeout.
 ///
 /// This is still a heuristic — it assumes independent Bernoulli trials, which
 /// is approximately true for our fault model. Under adversarial RNG seeds it's
@@ -124,6 +123,7 @@ fn enqueue_retransmission_tail(
     after: u64,
     sent_count: usize,
     config: &FaultConfig,
+    retransmit_timeout: u64,
 ) {
     // For a message to successfully be received, it needs:
     // 1. its payload to not be corrupted.
@@ -146,8 +146,7 @@ fn enqueue_retransmission_tail(
     let attempts_per_message =
         ((-6.0 * std::f64::consts::LN_10) / (1.0 - delivered).ln()).ceil() as u64;
 
-    // RETRANSMIT_TIMEOUT is 20 ticks.
-    let tail_len = sent_count as u64 * attempts_per_message * 20 + 500;
+    let tail_len = sent_count as u64 * attempts_per_message * retransmit_timeout + 500;
     for t in (after + 1)..=(after + tail_len) {
         sim.enqueue_external(
             ExternalEvent::Tick {
@@ -158,10 +157,13 @@ fn enqueue_retransmission_tail(
     }
 }
 
-fn channel_with_faults(config: FaultConfig) -> (Rc<RefCell<ReceivedData>>, Simulator) {
+fn channel_with_faults(
+    config: FaultConfig,
+    retransmit_timeout: u64,
+) -> (Rc<RefCell<ReceivedData>>, Simulator) {
     let (received_data, receiver_machine) = Receiver::new("sender");
     let mut sim = Simulator::with_faults(config);
-    sim.register("sender", Box::new(Sender::new("receiver")));
+    sim.register("sender", Box::new(Sender::new("receiver", retransmit_timeout)));
     sim.register("receiver", Box::new(receiver_machine));
     (received_data, sim)
 }
@@ -175,10 +177,11 @@ fn channel_with_faults(config: FaultConfig) -> (Rc<RefCell<ReceivedData>>, Simul
 fn ordered_delivery(
     #[strategy = actions_strategy(50)] actions: Vec<(GenerateEvent, u8)>,
     #[strategy = fault_config_strategy()] config: FaultConfig,
+    #[strategy = 1..=20u64] retransmit_timeout: u64,
 ) -> Result<(), TestCaseError> {
-    let (received, mut sim) = channel_with_faults(config.clone());
+    let (received, mut sim) = channel_with_faults(config.clone(), retransmit_timeout);
     let (sent_payloads, last_time) = materialize_actions(&mut sim, &actions);
-    enqueue_retransmission_tail(&mut sim, last_time, sent_payloads.len(), &config);
+    enqueue_retransmission_tail(&mut sim, last_time, sent_payloads.len(), &config, retransmit_timeout);
 
     sim.run();
 
@@ -202,10 +205,11 @@ fn ordered_delivery(
 fn step_by_step_ordered_delivery(
     #[strategy = actions_strategy(30)] actions: Vec<(GenerateEvent, u8)>,
     #[strategy = fault_config_strategy()] config: FaultConfig,
+    #[strategy = 1..=20u64] retransmit_timeout: u64,
 ) -> Result<(), TestCaseError> {
-    let (received, mut sim) = channel_with_faults(config.clone());
+    let (received, mut sim) = channel_with_faults(config.clone(), retransmit_timeout);
     let (sent_payloads, last_time) = materialize_actions(&mut sim, &actions);
-    enqueue_retransmission_tail(&mut sim, last_time, sent_payloads.len(), &config);
+    enqueue_retransmission_tail(&mut sim, last_time, sent_payloads.len(), &config, retransmit_timeout);
 
     while sim.step() {
         let received = received.borrow();

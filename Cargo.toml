@@ -11,3 +11,4 @@ tracing = "0.1"
 
 [dev-dependencies]
 proptest = { version = "1", features = ["attr-macro"] }
+tracing-subscriber = "0.3"

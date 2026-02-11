@@ -2,11 +2,6 @@ use std::collections::VecDeque;
 
 use crate::{Message, StateMachine, xor_checksum};
 
-/// Retransmission timeout in logical time units. If [`Sender`] has not received
-/// an ACK within this many time units of its last send, it retransmits the
-/// in-flight message.
-const RETRANSMIT_TIMEOUT: u64 = 20;
-
 enum State {
     Idle,
     WaitingAck {
@@ -31,18 +26,22 @@ enum State {
 /// is assigned an id and sent immediately.
 ///
 /// On [`tick`](StateMachine::tick), retransmits the in-flight message if
-/// [`RETRANSMIT_TIMEOUT`] logical time units have elapsed since the last send.
+/// `retransmit_timeout` logical time units have elapsed since the last send.
 pub struct Sender {
     receiver_name: String,
+    /// How many logical time units to wait before retransmitting an
+    /// unacknowledged message.
+    retransmit_timeout: u64,
     state: State,
     next_message_id: u64,
     message_buffer: VecDeque<Vec<u8>>,
 }
 
 impl Sender {
-    pub fn new(receiver_name: impl Into<String>) -> Self {
+    pub fn new(receiver_name: impl Into<String>, retransmit_timeout: u64) -> Self {
         Self {
             receiver_name: receiver_name.into(),
+            retransmit_timeout,
             state: State::Idle,
             next_message_id: 0,
             message_buffer: VecDeque::new(),
@@ -114,7 +113,7 @@ impl StateMachine for Sender {
                 id,
                 payload,
                 last_sent_at,
-            } if at_time.saturating_sub(*last_sent_at) >= RETRANSMIT_TIMEOUT => {
+            } if at_time.saturating_sub(*last_sent_at) >= self.retransmit_timeout => {
                 // If enough time has passed without receiving an ACK, chances
                 // are the message (or the ACK) has been droped by the
                 // unreliable network. In this case, we retransmit the message
@@ -148,7 +147,7 @@ mod tests {
 
     #[test]
     fn send_request_buffered_while_waiting_ack() {
-        let mut sender = Sender::new("receiver");
+        let mut sender = Sender::new("receiver", 20);
 
         // First SendRequest succeeds — sender transitions to WaitingAck.
         let outgoing = sender
@@ -175,7 +174,7 @@ mod tests {
 
     #[test]
     fn stale_ack_ignored() {
-        let mut sender = Sender::new("receiver");
+        let mut sender = Sender::new("receiver", 20);
         // Send msg 0.
         let outgoing = sender
             .on_message(Message::SendRequest { payload: vec![10] }, 0)

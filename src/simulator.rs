@@ -17,9 +17,6 @@ use event::{Event, EventQueue, InternalEvent};
 /// duplication when `duplicate_probability` is at or near 1.0.
 const MAX_DUPLICATES: u32 = 10;
 
-/// Range for timestamp jitter when `delay` is enabled. A message's delivery
-/// timestamp is sampled uniformly from `clock + 1..=clock + JITTER_RANGE`.
-pub const JITTER_RANGE: u64 = 10;
 
 #[derive(Debug, Clone)]
 pub struct FaultConfig {
@@ -39,10 +36,11 @@ pub struct FaultConfig {
     /// duplicates). Only affects `Data` messages — `Ack` has no payload.
     /// Range: `0.0` (no corruption) to `1.0` (always corrupt).
     pub bitflip_probability: f64,
-    /// When `true`, internal messages are delivered with random jitter in
-    /// `1..=JITTER_RANGE` time units after the current clock, which can cause
-    /// reordering. When `false`, all copies are scheduled at `clock + 1`.
-    pub delay_message_delivery: bool,
+    /// Jitter range for internal message delivery. When `0`, all messages are
+    /// scheduled at `clock + 1` (no reordering). When positive, each message's
+    /// delivery timestamp is sampled uniformly from
+    /// `clock + 1 ..= clock + jitter_range`, which can cause reordering.
+    pub jitter_range: u64,
 }
 
 pub struct Simulator {
@@ -141,12 +139,12 @@ impl Simulator {
             tracing::debug!(target = %to, copies, duplicate_probability = config.duplicate_probability, "message duplicated by fault injection");
         }
 
-        let delay = config.delay_message_delivery;
+        let jitter = config.jitter_range;
         let bitflip = config.bitflip_probability;
         for _ in 0..copies {
-            let timestamp = if delay {
+            let timestamp = if jitter > 0 {
                 // Jitter relative to current simulated time.
-                self.clock + 1 + deterministic_rng.random_range(0..JITTER_RANGE)
+                self.clock + 1 + deterministic_rng.random_range(0..jitter)
             } else {
                 self.clock + 1
             };
@@ -216,6 +214,7 @@ impl Simulator {
 
         match event {
             Event::External(ExternalEvent::Tick { to }) => {
+                tracing::debug!(t = self.clock, to = %to, "tick");
                 if let Some(machine) = self.state_machines.get_mut(&to) {
                     match machine.tick(self.clock) {
                         Ok(outgoing) => all_outgoing.extend(outgoing),
@@ -228,6 +227,7 @@ impl Simulator {
                 }
             }
             Event::External(ExternalEvent::TickAll) => {
+                tracing::debug!(t = self.clock, "tick_all");
                 for (name, machine) in &mut self.state_machines {
                     match machine.tick(self.clock) {
                         Ok(outgoing) => all_outgoing.extend(outgoing),
@@ -238,6 +238,7 @@ impl Simulator {
                 }
             }
             Event::External(ExternalEvent::SendRequest { payload }) => {
+                tracing::debug!(t = self.clock, payload_len = payload.len(), "send_request");
                 self.deliver(
                     "sender",
                     Message::SendRequest { payload },
@@ -245,8 +246,18 @@ impl Simulator {
                 );
             }
             Event::Internal(InternalEvent::Deliver { to, msg }) => {
+                tracing::debug!(t = self.clock, to = %to, msg = ?msg, "deliver");
                 self.deliver(&to, msg, &mut all_outgoing);
             }
+        }
+
+        if !all_outgoing.is_empty() {
+            tracing::debug!(
+                t = self.clock,
+                count = all_outgoing.len(),
+                outgoing = ?all_outgoing.iter().map(|(to, msg)| (to.as_str(), msg)).collect::<Vec<_>>(),
+                "outgoing messages"
+            );
         }
 
         self.enqueue_outgoing(all_outgoing);

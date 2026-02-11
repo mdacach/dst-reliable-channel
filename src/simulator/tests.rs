@@ -8,7 +8,7 @@ use std::rc::Rc;
 fn channel() -> (Rc<RefCell<ReceivedData>>, Simulator) {
     let (received_data, receiver_machine) = Receiver::new("sender");
     let mut sim = Simulator::no_faults();
-    sim.register("sender", Box::new(Sender::new("receiver")));
+    sim.register("sender", Box::new(Sender::new("receiver", 20)));
     sim.register("receiver", Box::new(receiver_machine));
     (received_data, sim)
 }
@@ -16,7 +16,7 @@ fn channel() -> (Rc<RefCell<ReceivedData>>, Simulator) {
 fn channel_with_faults(config: FaultConfig) -> (Rc<RefCell<ReceivedData>>, Simulator) {
     let (received_data, receiver_machine) = Receiver::new("sender");
     let mut sim = Simulator::with_faults(config);
-    sim.register("sender", Box::new(Sender::new("receiver")));
+    sim.register("sender", Box::new(Sender::new("receiver", 20)));
     sim.register("receiver", Box::new(receiver_machine));
     (received_data, sim)
 }
@@ -45,7 +45,7 @@ fn drop_all_messages() {
         drop_probability: 1.0,
         duplicate_probability: 0.0,
         bitflip_probability: 0.0,
-        delay_message_delivery: false,
+        jitter_range: 0,
     };
     let (received, mut sim) = channel_with_faults(config);
     send_request(&mut sim, vec![1, 2, 3]);
@@ -65,7 +65,7 @@ fn deterministic_replay() {
             drop_probability: 0.3,
             duplicate_probability: 0.2,
             bitflip_probability: 0.0,
-            delay_message_delivery: true,
+            jitter_range: 10,
         };
         let (received, mut sim) = channel_with_faults(config);
         for i in 0..10u8 {
@@ -107,7 +107,7 @@ fn ack_with_faults_retransmits() {
         drop_probability: 0.5,
         duplicate_probability: 0.0,
         bitflip_probability: 0.0,
-        delay_message_delivery: false,
+        jitter_range: 0,
     };
     let (received, mut sim) = channel_with_faults(config);
     send_request(&mut sim, vec![99]);
@@ -128,7 +128,7 @@ fn dead_air_recovery() {
         drop_probability: 0.9,
         duplicate_probability: 0.0,
         bitflip_probability: 0.0,
-        delay_message_delivery: true,
+        jitter_range: 10,
     };
     let (received, mut sim) = channel_with_faults(config);
     send_request(&mut sim, vec![1]);
